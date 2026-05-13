@@ -1,0 +1,38 @@
+{
+  "name": "ab-planung",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Alltagsbegleiter Planungssystem — Multi-Mandant Webapp für ambulanten Pflegedienst",
+  "packageManager": "pnpm@10.30.3",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "clean": "turbo run clean && rimraf node_modules .turbo",
+    "db:up": "docker compose -f docker/compose.dev.yml up -d",
+    "db:down": "docker compose -f docker/compose.dev.yml down",
+    "db:reset": "docker compose -f docker/compose.dev.yml down -v && docker compose -f docker/compose.dev.yml up -d",
+    "db:logs": "docker compose -f docker/compose.dev.yml logs -f",
+    "ab-planung": "tsx scripts/cli.ts",
+    "format": "prettier --write \"**/*.{ts,tsx,json,md}\""
+  },
+  "devDependencies": {
+    "@abp/core": "workspace:*",
+    "@abp/prisma-registry": "workspace:*",
+    "@abp/prisma-tenant": "workspace:*",
+    "@types/node": "^22.10.5",
+    "argon2": "^0.41.1",
+    "date-fns": "^4.1.0",
+    "prettier": "^3.4.2",
+    "rimraf": "^6.0.1",
+    "tsx": "^4.19.2",
+    "turbo": "^2.3.3",
+    "typescript": "^5.7.3"
+  }
+}

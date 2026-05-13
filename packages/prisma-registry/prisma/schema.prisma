@@ -1,0 +1,277 @@
+// Registry-DB: globale Tenants, GlobalUsers, Memberships, Auth-Tokens.
+// Tenant-spezifische Daten liegen in den Tenant-DBs (siehe packages/prisma-tenant).
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_REGISTRY_URL")
+}
+
+// ─── Tenants ────────────────────────────────────────────────────────────
+
+model Tenant {
+  id          String       @id @default(cuid())
+  slug        String       @unique
+  name        String
+  /// Encrypted Postgres connection string (AES-256-GCM mit ENCRYPTION_KEY)
+  dbUrlEnc    Bytes
+  status      TenantStatus @default(AKTIV)
+  bundesland  String       @default("BE") // BE | SN | MV — für Feiertage
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  memberships Membership[]
+  invites     Invite[]
+
+  @@map("tenants")
+}
+
+enum TenantStatus {
+  AKTIV
+  DEAKTIVIERT
+}
+
+// ─── Users ──────────────────────────────────────────────────────────────
+
+model GlobalUser {
+  id                 String           @id @default(cuid())
+  email              String           @unique
+  displayName        String?
+  passwordHash       String? // null bis Setup abgeschlossen
+  totpSecretEnc      Bytes?
+  totpEnabled        Boolean          @default(false)
+  backupCodesEnc     Bytes?
+  recoveryKeyWrapped Bytes? // DEK mit RecoveryKey-KEK gewrappt
+  recoveryKeyHint    String? // erste 4 Chars für Anzeige
+  isPlatformAdmin    Boolean          @default(false)
+  status             GlobalUserStatus @default(INVITED)
+  lastLoginAt        DateTime?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  memberships     Membership[]
+  setupTokens     SetupToken[]
+  resetTokens     PasswordResetToken[]
+  loginAttempts   LoginAttempt[]
+  auditLogs       AuditLog[]
+  invitesCreated  Invite[]             @relation("InviteCreator")
+  notifications   Notification[]
+
+  @@map("global_users")
+}
+
+enum GlobalUserStatus {
+  INVITED
+  ACTIVE
+  LOCKED
+  DISABLED
+}
+
+model Membership {
+  id           String     @id @default(cuid())
+  globalUserId String
+  tenantId     String
+  role         TenantRole
+  createdAt    DateTime   @default(now())
+
+  globalUser GlobalUser @relation(fields: [globalUserId], references: [id], onDelete: Cascade)
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([globalUserId, tenantId, role])
+  @@index([tenantId])
+  @@map("memberships")
+}
+
+enum TenantRole {
+  OWNER
+  PLANER
+  PFLEGER
+}
+
+// ─── Auth Tokens ────────────────────────────────────────────────────────
+
+model SetupToken {
+  id           String   @id @default(cuid())
+  globalUserId String
+  tokenHash    String   @unique // scrypt(token)
+  expiresAt    DateTime
+  usedAt       DateTime?
+  createdAt    DateTime @default(now())
+
+  globalUser GlobalUser @relation(fields: [globalUserId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("setup_tokens")
+}
+
+model PasswordResetToken {
+  id           String   @id @default(cuid())
+  globalUserId String
+  tokenHash    String   @unique
+  expiresAt    DateTime
+  usedAt       DateTime?
+  via          ResetVia
+  createdAt    DateTime @default(now())
+
+  globalUser GlobalUser @relation(fields: [globalUserId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("password_reset_tokens")
+}
+
+enum ResetVia {
+  EMAIL_LINK
+  RECOVERY_KEY
+  ADMIN_FORCE
+}
+
+model Invite {
+  id           String     @id @default(cuid())
+  email        String
+  tenantId     String?
+  role         TenantRole
+  tokenHash    String     @unique
+  invitedById  String
+  expiresAt    DateTime
+  acceptedAt   DateTime?
+  createdAt    DateTime   @default(now())
+
+  invitedBy GlobalUser @relation("InviteCreator", fields: [invitedById], references: [id])
+  tenant    Tenant?    @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+
+  @@index([email])
+  @@index([expiresAt])
+  @@map("invites")
+}
+
+// ─── Rate-Limit + Audit ─────────────────────────────────────────────────
+
+model LoginAttempt {
+  id           String   @id @default(cuid())
+  email        String
+  ip           String?
+  success      Boolean
+  reason       String?
+  globalUserId String?
+  createdAt    DateTime @default(now())
+
+  globalUser GlobalUser? @relation(fields: [globalUserId], references: [id], onDelete: SetNull)
+
+  @@index([email, createdAt])
+  @@index([ip, createdAt])
+  @@map("login_attempts")
+}
+
+model AuditLog {
+  id            String      @id @default(cuid())
+  globalUserId  String?
+  tenantId      String? // null = Registry-Level Action
+  action        AuditAction
+  entityType    String?
+  entityId      String?
+  ip            String?
+  userAgent     String?
+  metadata      Json
+  createdAt     DateTime    @default(now())
+
+  globalUser GlobalUser? @relation(fields: [globalUserId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([entityType, entityId])
+  @@index([globalUserId, createdAt])
+  @@index([tenantId, createdAt])
+  @@map("audit_logs")
+}
+
+enum AuditAction {
+  // Auth + Account
+  USER_LOGIN
+  USER_LOGIN_FAILED
+  USER_LOGOUT
+  ACCOUNT_LOCKED
+  TWO_FACTOR_ENABLED
+  TWO_FACTOR_DISABLED
+  TWO_FACTOR_VERIFY_FAILED
+  BACKUP_CODE_USED
+  RECOVERY_KEY_USED
+  PASSWORD_CHANGED
+  PASSWORD_RESET_REQUESTED
+  PASSWORD_RESET_COMPLETED
+  ADMIN_FORCE_RESET
+  USER_INVITED
+  USER_ACCEPTED_INVITE
+  USER_REMOVED
+  USER_ROLE_CHANGED
+  TENANT_CREATED
+  TENANT_UPDATED
+  TENANT_DEACTIVATED
+  RATE_LIMIT_EXCEEDED
+  // Stammdaten
+  PATIENT_CREATED
+  PATIENT_UPDATED
+  PATIENT_STATUS_CHANGED
+  PATIENT_ARCHIVED
+  PATIENT_UNARCHIVED
+  MITARBEITER_CREATED
+  MITARBEITER_UPDATED
+  MITARBEITER_STATUS_CHANGED
+  MITARBEITER_BLOCKIERT
+  MITARBEITER_ARCHIVED
+  MITARBEITER_UNARCHIVED
+  QUALI_CREATED
+  QUALI_UPDATED
+  QUALI_DELETED
+  ANSTELLUNG_CREATED
+  ANSTELLUNG_UPDATED
+  ANSTELLUNG_DELETED
+  // Termin-Lifecycle
+  TERMIN_ZUGEWIESEN
+  TERMIN_FREIGEGEBEN
+  TERMIN_BULK_FREIGEGEBEN
+  TERMIN_VERSCHOBEN
+  TERMIN_WIEDERVORLAGE
+  TERMIN_STORNIERT
+  TERMIN_ARCHIVIERT
+  TERMIN_UNARCHIVIERT
+  TERMIN_AUSFALL_GEMELDET
+  TERMIN_NOTIZ_HINZUGEFUEGT
+  TERMIN_ANALYSIERT
+  SERIE_CREATED
+  SCORING_CONFIG_UPDATED
+}
+
+// ─── Notifications (cross-tenant; Tenant-spezifische in Tenant-DB) ──────
+
+model Notification {
+  id            String           @id @default(cuid())
+  globalUserId  String
+  tenantSlug    String? // wenn null = Platform-Level
+  type          NotificationType
+  titel         String
+  text          String
+  href          String?
+  payload       Json
+  emailSentAt   DateTime?
+  readAt        DateTime?
+  createdAt     DateTime         @default(now())
+
+  globalUser GlobalUser @relation(fields: [globalUserId], references: [id], onDelete: Cascade)
+
+  @@index([globalUserId, createdAt])
+  @@index([globalUserId, readAt])
+  @@map("notifications")
+}
+
+enum NotificationType {
+  TERMIN_ZUGEWIESEN
+  TERMIN_VERSCHOBEN
+  TERMIN_DAUER_GEAENDERT
+  TERMIN_STORNIERT
+  TERMIN_AUSFALL_GEMELDET
+  CO_MITARBEITER_HINZUGEFUEGT
+  KLAERUNG_NEU
+  SYSTEM
+}

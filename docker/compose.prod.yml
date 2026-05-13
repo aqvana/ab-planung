@@ -1,0 +1,117 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# AB-Planung · Production Compose
+#
+# Vorgesehen für Dokploy / Traefik. Setze die Traefik-Labels und das Netzwerk
+# entsprechend deiner Infrastruktur — die hier sind ein realistischer
+# Startpunkt für eine Single-Host-Installation hinter Traefik.
+#
+# Vor dem Start:
+#   1. .env.production befüllen (siehe .env.example, alle Pflichtfelder)
+#   2. Tenants über CLI initialisieren (siehe README)
+#   3. Erstes Owner-Konto anlegen (pnpm ab-planung admin:create)
+# ═══════════════════════════════════════════════════════════════════════════
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: abp-postgres
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - max_connections=200
+      - -c
+      - shared_buffers=256MB
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      POSTGRES_DB: ab_planung_registry
+    volumes:
+      - abp_pgdata:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ab_planung_registry"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - abp-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: abp-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - abp_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks:
+      - abp-net
+
+  web:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.web
+    container_name: abp-web
+    restart: unless-stopped
+    env_file:
+      - ../.env.production
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:4100/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - abp-net
+    # Traefik-Labels für Dokploy. Domain im Env-File (TRAEFIK_HOST) anpassen.
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.abp-web.rule=Host(`${TRAEFIK_HOST:-planung.example.de}`)"
+      - "traefik.http.routers.abp-web.entrypoints=websecure"
+      - "traefik.http.routers.abp-web.tls.certresolver=letsencrypt"
+      - "traefik.http.services.abp-web.loadbalancer.server.port=4100"
+      # HSTS + Security-Headers auf Traefik-Ebene (zusätzlich zur App-CSP)
+      - "traefik.http.middlewares.abp-headers.headers.stsSeconds=31536000"
+      - "traefik.http.middlewares.abp-headers.headers.stsIncludeSubdomains=true"
+      - "traefik.http.middlewares.abp-headers.headers.stsPreload=true"
+      - "traefik.http.middlewares.abp-headers.headers.contentTypeNosniff=true"
+      - "traefik.http.middlewares.abp-headers.headers.browserXssFilter=true"
+      - "traefik.http.middlewares.abp-headers.headers.referrerPolicy=strict-origin-when-cross-origin"
+      - "traefik.http.routers.abp-web.middlewares=abp-headers@docker"
+
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+    container_name: abp-worker
+    restart: unless-stopped
+    env_file:
+      - ../.env.production
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - abp-net
+    # Worker hat keine Health-HTTP-Endpoints. Wir prüfen indirekt über
+    # Redis-Verbindung — wenn Worker läuft, hängt er an Redis und der
+    # Restart-Policy übernimmt bei Crash.
+
+networks:
+  abp-net:
+    driver: bridge
+
+volumes:
+  abp_pgdata:
+  abp_redisdata:

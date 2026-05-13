@@ -1,0 +1,380 @@
+// Tenant-DB (1 pro Standort).
+// Wird gegen alle 3 Tenant-DBs identisch ausgerollt.
+// Hinweis: Die DATABASE_URL ist hier nur Build-Time-Default; Runtime nimmt
+// den Connection-String aus Tenant.dbUrlEnc (Registry).
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_TENANT_URL")
+}
+
+// ─── Stammdaten: Patienten ──────────────────────────────────────────────
+
+model Patient {
+  id                    String        @id @default(cuid())
+  vorname               String
+  nachname              String
+  geburtsdatumEnc       Bytes?
+  strasse               String
+  plz                   String
+  ort                   String
+  telefonEnc            Bytes?
+  email                 String?
+  kundennummer          String?       @unique
+  versichertennummerEnc Bytes?
+  versicherung          String?
+  pflegegrad            Int?
+  besonderheiten        String?       @db.Text
+  notfallkontakt        String?
+  status                PatientStatus @default(AKTIV)
+  latitude              Float?
+  longitude             Float?
+  geocodedAddress       String?
+  zeitraumBeginn        DateTime      @default(now())
+  zeitraumEnde          DateTime?
+  archived              Boolean       @default(false)
+  archivedAt            DateTime?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  benötigteQualis QualifikationOnPatient[]
+  präferenzen     PatientMitarbeiterPräferenz[]
+  serien          TerminSerie[]
+  termine         Termin[]
+
+  @@index([status, zeitraumEnde])
+  @@index([nachname, vorname])
+  @@index([latitude, longitude])
+  @@index([archived])
+  @@map("patienten")
+}
+
+enum PatientStatus {
+  AKTIV
+  INAKTIV
+  GEKUENDIGT
+  GESTORBEN
+}
+
+// ─── Stammdaten: Mitarbeiter ────────────────────────────────────────────
+
+model Mitarbeiter {
+  id              String           @id @default(cuid())
+  globalUserId    String? // Registry-User (optional, für Pfleger-Login)
+  vorname         String
+  nachname        String
+  personalnummer  String           @unique
+  email           String           @unique
+  telefonEnc      Bytes?
+  strasse         String
+  plz             String
+  ort             String
+  fahrzeug        Fahrzeug         @default(PKW)
+  anstellungsartId String
+  status          MitarbeiterStatus @default(AKTIV)
+  startdatumAZ    DateTime?
+  latitude        Float?
+  longitude       Float?
+  geocodedAddress String?
+  archived        Boolean          @default(false)
+  archivedAt      DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  anstellungsart  Anstellungsart                @relation(fields: [anstellungsartId], references: [id])
+  qualifikationen QualifikationOnMitarbeiter[]
+  präferenzen     PatientMitarbeiterPräferenz[]
+  blockungen      MitarbeiterBlockung[]
+  termineHaupt    Termin[]                      @relation("HauptMitarbeiter")
+  termineCo       TerminMitarbeiter[]
+
+  @@index([status])
+  @@index([latitude, longitude])
+  @@index([globalUserId])
+  @@index([archived])
+  @@map("mitarbeiter")
+}
+
+enum Fahrzeug {
+  PKW
+  OEPNV
+}
+
+enum MitarbeiterStatus {
+  AKTIV
+  INAKTIV
+}
+
+model MitarbeiterBlockung {
+  id            String        @id @default(cuid())
+  mitarbeiterId String
+  vonDatum      DateTime
+  bisDatum      DateTime
+  grund         BlockungGrund
+  notiz         String?
+  createdAt     DateTime      @default(now())
+
+  mitarbeiter Mitarbeiter @relation(fields: [mitarbeiterId], references: [id], onDelete: Cascade)
+
+  @@index([mitarbeiterId, vonDatum, bisDatum])
+  @@map("mitarbeiter_blockungen")
+}
+
+enum BlockungGrund {
+  URLAUB
+  KRANKHEIT
+  FORTBILDUNG
+  ANDERES
+}
+
+// ─── Lookups ────────────────────────────────────────────────────────────
+
+model Qualifikation {
+  id   String @id @default(cuid())
+  name String @unique
+  rang Int    @default(1)
+
+  patienten   QualifikationOnPatient[]
+  mitarbeiter QualifikationOnMitarbeiter[]
+
+  @@map("qualifikationen")
+}
+
+model QualifikationOnPatient {
+  patientId       String
+  qualifikationId String
+
+  patient       Patient       @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  qualifikation Qualifikation @relation(fields: [qualifikationId], references: [id])
+
+  @@id([patientId, qualifikationId])
+  @@map("quali_on_patient")
+}
+
+model QualifikationOnMitarbeiter {
+  mitarbeiterId   String
+  qualifikationId String
+
+  mitarbeiter   Mitarbeiter   @relation(fields: [mitarbeiterId], references: [id], onDelete: Cascade)
+  qualifikation Qualifikation @relation(fields: [qualifikationId], references: [id])
+
+  @@id([mitarbeiterId, qualifikationId])
+  @@map("quali_on_mitarbeiter")
+}
+
+model Anstellungsart {
+  id      String @id @default(cuid())
+  code    String @unique // "VZ40", "TZ35", ...
+  stunden Float
+  label   String
+
+  mitarbeiter Mitarbeiter[]
+
+  @@map("anstellungsarten")
+}
+
+// ─── Termin-Lifecycle ───────────────────────────────────────────────────
+
+model TerminSerie {
+  id              String      @id @default(cuid())
+  patientId       String
+  intervallWochen Int // 1 | 2 | 4
+  wochentage      Int[] // 1=Mo … 5=Fr
+  uhrzeit         String // "10:00"
+  dauerMinuten    Int
+  beginn          DateTime
+  ende            DateTime?
+  status          SerieStatus @default(AKTIV)
+  createdAt       DateTime    @default(now())
+
+  patient Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  termine Termin[]
+
+  @@index([patientId, status])
+  @@map("termin_serien")
+}
+
+enum SerieStatus {
+  AKTIV
+  PAUSIERT
+  BEENDET
+}
+
+model Termin {
+  id                 String          @id @default(cuid())
+  patientId          String
+  serieId            String?
+  mitarbeiterId      String?
+  start              DateTime
+  ende               DateTime
+  dauerMinuten       Int
+  wegzeitStart       Int?
+  wegzeitEnde        Int?
+  status             TerminStatus    @default(OFFEN)
+  ampelStatus        AmpelStatus     @default(NICHT_ANALYSIERT)
+  zuweisungsTyp      ZuweisungsTyp?
+  analyseScores      Json?
+  pflegerNotiz       String?         @db.Text
+  ausfallGrund       String?
+  klärungsTyp        KlärungsTyp?
+  einmalig           Boolean         @default(false)
+  origDateBeforeMove DateTime?
+  archived           Boolean         @default(false)
+  archivedAt         DateTime?
+  freigegebenAm      DateTime?
+  freigegebenVon     String?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  patient       Patient             @relation(fields: [patientId], references: [id])
+  serie         TerminSerie?        @relation(fields: [serieId], references: [id])
+  mitarbeiter   Mitarbeiter?        @relation("HauptMitarbeiter", fields: [mitarbeiterId], references: [id])
+  coMitarbeiter TerminMitarbeiter[]
+  history       TerminHistory[]
+
+  @@index([start, status])
+  @@index([mitarbeiterId, start])
+  @@index([patientId, start])
+  @@index([serieId])
+  @@index([klärungsTyp])
+  @@index([ampelStatus])
+  @@index([archived])
+  @@map("termine")
+}
+
+enum TerminStatus {
+  OFFEN
+  ENTWURF
+  EINGEPLANT
+  WIEDERVORLAGE
+  STORNIERT
+  DURCHGEFUEHRT
+  AUSFALL
+  // DEPRECATED — bleibt im Enum (Postgres ALTER TYPE kann Values nicht entfernen).
+  // Nirgendwo mehr im Code referenziert; alte Daten wurden per Migration auf
+  // EINGEPLANT umgestellt.
+  MITARBEITER_ZUGEWIESEN
+  IN_ARBEIT
+  ANALYSE_ABGESCHLOSSEN
+}
+
+enum AmpelStatus {
+  NICHT_ANALYSIERT
+  GRUEN
+  GELB
+  ROT
+}
+
+enum ZuweisungsTyp {
+  AUTOMATISCH
+  MANUELL
+}
+
+enum KlärungsTyp {
+  FEIERTAG
+  MA_BLOCKIERT
+  NEU_ANGELEGT_KEIN_MA
+  AUSFALL_NEUPLANUNG
+  PATIENT_STATUS_CHANGE
+  UEBERLAST
+}
+
+model TerminMitarbeiter {
+  terminId      String
+  mitarbeiterId String
+  rolle         CoRolle @default(UNTERSTUETZUNG)
+
+  termin      Termin      @relation(fields: [terminId], references: [id], onDelete: Cascade)
+  mitarbeiter Mitarbeiter @relation(fields: [mitarbeiterId], references: [id])
+
+  @@id([terminId, mitarbeiterId])
+  @@map("termin_mitarbeiter")
+}
+
+enum CoRolle {
+  HAUPT
+  UNTERSTUETZUNG
+}
+
+model TerminHistory {
+  id           String   @id @default(cuid())
+  terminId     String
+  globalUserId String?
+  diff         Json
+  createdAt    DateTime @default(now())
+
+  termin Termin @relation(fields: [terminId], references: [id], onDelete: Cascade)
+
+  @@index([terminId, createdAt])
+  @@map("termin_history")
+}
+
+// ─── Routenanalyse-Support ──────────────────────────────────────────────
+
+model DistanceCache {
+  id          String           @id @default(cuid())
+  originType  CacheEntityType
+  originId    String
+  destType    CacheEntityType
+  destId      String
+  mode        TravelMode       @default(DRIVING)
+  durationSec Int
+  distanceM   Int
+  polyline    String?          @db.Text
+  fetchedAt   DateTime         @default(now())
+  expiresAt   DateTime
+
+  @@unique([originType, originId, destType, destId, mode])
+  @@index([expiresAt])
+  @@map("distance_cache")
+}
+
+enum CacheEntityType {
+  PATIENT
+  MITARBEITER
+}
+
+enum TravelMode {
+  DRIVING
+  TRANSIT
+}
+
+model PatientMitarbeiterPräferenz {
+  patientId     String
+  mitarbeiterId String
+  art           PräferenzArt
+  grund         String?
+  createdAt     DateTime     @default(now())
+
+  patient     Patient     @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  mitarbeiter Mitarbeiter @relation(fields: [mitarbeiterId], references: [id], onDelete: Cascade)
+
+  @@id([patientId, mitarbeiterId])
+  @@map("praeferenzen")
+}
+
+enum PräferenzArt {
+  BEVORZUGT
+  ABLEHNEND
+}
+
+model ScoringConfig {
+  id                  String   @id @default("singleton")
+  weightRoute         Float    @default(0.40)
+  weightKontinuität   Float    @default(0.25)
+  weightAuslastung    Float    @default(0.15)
+  weightQualiMatch    Float    @default(0.10)
+  weightPräferenz     Float    @default(0.10)
+  maxMinutenHomeFirst Int      @default(30)
+  maxMinutenZwischen  Int      @default(15)
+  maxMinutenLastHome  Int      @default(30)
+  pufferMinuten       Int      @default(15)
+  updatedAt           DateTime @updatedAt
+
+  @@map("scoring_config")
+}

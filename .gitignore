@@ -1,0 +1,70 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build outputs
+dist/
+.next/
+.turbo/
+*.tsbuildinfo
+
+# env
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# IDE
+.vscode/
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# misc
+coverage/
+.cache/
+
+# prisma generated client (relative output path außerhalb von prisma/)
+**/prisma/generated/
+packages/prisma-tenant/generated/
+packages/prisma-registry/generated/
+
+# Backup-Dumps + Test-Artefakte
+*.sql.gz
+*.dump
+tmp/
+
+# Local plan / scratch files
+.claude/
+PRODUCTION_READINESS.md
+ROADMAP.md
+
+# docker volumes
+docker/data/
+
+# secrets
+*.pem
+*.key
+!packages/ui/assets/*.key
+
+# CSV-Imports enthalten PII (Patientendaten, Adressen, Telefonnummern,
+# Versicherungsnummern). NICHTS aus den standort-spezifischen Import-Ordnern
+# darf ins Repo — auch nicht Reports oder Mappings.
+scripts/imports/sn/
+scripts/imports/be/
+scripts/imports/dd/
+scripts/imports/*/raw/
+scripts/imports/*/staged/
+scripts/imports/**/*.csv
+scripts/imports/**/report.md
+scripts/imports/**/*.json

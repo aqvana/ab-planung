@@ -1,0 +1,83 @@
+# syntax=docker/dockerfile:1.7
+# ─────────────────────────────────────────────────────────────────────────────
+# AB-Planung · Web-App (Next.js 15)
+# Multi-Stage-Build für ein kompaktes Production-Image:
+#   1) base   — Node + pnpm + Build-Tools für argon2 native
+#   2) deps   — produktive + dev-Abhängigkeiten installieren
+#   3) build  — Prisma-Clients generieren + Next.js Standalone-Build
+#   4) runner — schlankes Runtime-Image (non-root)
+# ─────────────────────────────────────────────────────────────────────────────
+
+FROM node:22-alpine AS base
+RUN apk add --no-cache libc6-compat python3 make g++ openssl
+ENV PNPM_HOME=/usr/local/share/pnpm
+ENV PATH=$PNPM_HOME:$PATH
+RUN corepack enable && corepack prepare pnpm@10.30.3 --activate
+
+# ─── deps ───────────────────────────────────────────────────────────────────
+FROM base AS deps
+WORKDIR /repo
+
+# Manifest-Files für Cache-Effizienz zuerst
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json ./
+COPY apps/web/package.json ./apps/web/
+COPY apps/api/package.json ./apps/api/
+COPY apps/worker/package.json ./apps/worker/
+COPY packages/core/package.json ./packages/core/
+COPY packages/ui/package.json ./packages/ui/
+COPY packages/prisma-tenant/package.json ./packages/prisma-tenant/
+COPY packages/prisma-registry/package.json ./packages/prisma-registry/
+
+RUN --mount=type=cache,id=pnpm,target=/usr/local/share/pnpm/store \
+    pnpm install --frozen-lockfile
+
+# ─── build ──────────────────────────────────────────────────────────────────
+FROM base AS build
+WORKDIR /repo
+
+COPY --from=deps /repo/node_modules ./node_modules
+COPY --from=deps /repo/apps/web/node_modules ./apps/web/node_modules
+COPY --from=deps /repo/apps/api/node_modules ./apps/api/node_modules
+COPY --from=deps /repo/apps/worker/node_modules ./apps/worker/node_modules
+COPY --from=deps /repo/packages ./packages
+
+COPY . .
+
+# Prisma-Clients müssen vor dem Next-Build existieren
+ENV DATABASE_TENANT_URL="postgresql://placeholder@localhost:5432/placeholder"
+ENV DATABASE_REGISTRY_URL="postgresql://placeholder@localhost:5432/placeholder"
+RUN pnpm --filter @abp/prisma-tenant exec prisma generate --schema=./prisma/schema.prisma \
+ && pnpm --filter @abp/prisma-registry exec prisma generate --schema=./prisma/schema.prisma
+
+# Next.js Build (output: standalone)
+RUN pnpm --filter @abp/web build
+
+# ─── runner ─────────────────────────────────────────────────────────────────
+FROM node:22-alpine AS runner
+RUN apk add --no-cache libc6-compat openssl
+ENV NODE_ENV=production
+ENV PORT=4100
+ENV HOSTNAME=0.0.0.0
+
+WORKDIR /app
+
+# Standalone-Bundle aus dem Build-Stage übernehmen
+COPY --from=build /repo/apps/web/.next/standalone ./
+COPY --from=build /repo/apps/web/.next/static ./apps/web/.next/static
+COPY --from=build /repo/apps/web/public ./apps/web/public
+
+# Prisma-Engine-Binary aus dem Build-Stage übernehmen (wird vom Standalone-Bundle nicht automatisch mitgepackt)
+COPY --from=build /repo/packages/prisma-tenant/generated ./packages/prisma-tenant/generated
+COPY --from=build /repo/packages/prisma-registry/generated ./packages/prisma-registry/generated
+
+# Non-root User für Sicherheit
+RUN addgroup -S abp && adduser -S abp -G abp && chown -R abp:abp /app
+USER abp
+
+EXPOSE 4100
+
+# Healthcheck: ruft den Health-Endpoint auf (siehe app/api/health/route.ts)
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD wget -q -O- http://127.0.0.1:4100/api/health || exit 1
+
+CMD ["node", "apps/web/server.js"]
